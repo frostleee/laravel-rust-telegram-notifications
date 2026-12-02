@@ -86,18 +86,3 @@ laravel queue:work --queue=notifications
 ```
 
 The app and worker need the same application encryption key and queue storage. Configure `TELEGRAM_BOT_TOKEN` on both. The bot token is read from configuration at delivery time and is not stored in the job.
-
-## Delivery notes
-
-- Plain text only, 1–4,096 Unicode characters. No Markdown parsing or attachments.
-- Permanent errors such as an inaccessible chat are not retried. After a temporary failure, a retry can produce a duplicate if Telegram already accepted the first request.
-- On HTTP `429`, the channel waits for Telegram's `retry_after` in the worker before returning a retryable error. A long wait can hit Laravel's job timeout.
-- Verified against the live Telegram Bot API for both direct delivery and a separate SQLite queue worker.
-
-## Development
-
-See [the full example](examples/notification.rs). Run `cargo check --locked --example notification` to compile it or `cargo test --locked --all-targets` to run the tests. Neither command needs a real bot token.
-
-## License
-
-[MIT](LICENSE)
