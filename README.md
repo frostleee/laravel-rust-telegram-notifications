@@ -8,13 +8,13 @@ Send Telegram alerts from Laravel Rust using the same notification API as the bu
 
 ### 1. Add the dependency
 
-Add the following to your application's `Cargo.toml`, adjusting the path to your checkout. If your application already declares `laravel`, keep its entry and features, and pin the version to `=0.1.4`.
+From your Laravel Rust application's directory, run:
 
-```toml
-[dependencies]
-laravel = { package = "laravel-rust", version = "=0.1.4" }
-telegram_notifications = { package = "laravel-rust-telegram-notifications", path = "../laravel-rust-telegram-notifications" }
+```sh
+cargo add laravel-rust-telegram-notifications --rename telegram_notifications
 ```
+
+The `--rename` flag makes the dependency available as `telegram_notifications` in Rust code, matching the examples below. Keep your existing `laravel` dependency and its features, and set its version requirement to `=0.1.4`.
 
 ### 2. Configure a Telegram bot
 
