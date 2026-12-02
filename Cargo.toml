@@ -1,0 +1,30 @@
+[package]
+name = "laravel-rust-telegram-notifications"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Telegram sendMessage notification channel for Laravel Rust"
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/frostleee/laravel-rust-telegram-notifications"
+keywords = ["laravel", "telegram", "notifications"]
+categories = ["web-programming"]
+include = ["src/**", "tests/**", "examples/**", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE"]
+
+[lib]
+name = "telegram_notifications"
+
+[dependencies]
+laravel_queue = { package = "laravel-rust-queue", version = "=0.1.4", default-features = false }
+laravel = { package = "laravel-rust", version = "=0.1.4", default-features = false }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["time"] }
+tracing = "0.1"
+
+[dev-dependencies]
+laravel = { package = "laravel-rust", version = "=0.1.4", default-features = false, features = ["database-sqlite"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "test-util"] }
+tempfile = "3"
+tracing-subscriber = { version = "0.3", features = ["fmt"] }
