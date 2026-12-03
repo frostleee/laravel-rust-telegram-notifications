@@ -1,5 +1,10 @@
 # Laravel Rust Telegram Notifications
 
+[![crates.io](https://img.shields.io/crates/d/laravel-rust-telegram-notifications?label=crates.io)](https://crates.io/crates/laravel-rust-telegram-notifications)
+[![GitHub CI](https://github.com/frostleee/laravel-rust-telegram-notifications/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/frostleee/laravel-rust-telegram-notifications/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/frostleee/laravel-rust-telegram-notifications/blob/main/LICENSE)
+[![Version](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fcrates.io%2Fapi%2Fv1%2Fcrates%2Flaravel-rust-telegram-notifications&query=%24.crate.max_stable_version&label=version)](https://crates.io/crates/laravel-rust-telegram-notifications/versions)
+
 Send Telegram alerts from Laravel Rust using the same notification API as the built-in Slack channel. Deliver immediately with `.send()` or hand off to a Laravel worker with `.queue()`.
 
 **Requires:** Rust 1.99+ and Laravel Rust beta `0.1.4`.
