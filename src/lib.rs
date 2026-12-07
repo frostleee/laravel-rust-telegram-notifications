@@ -1,4 +1,4 @@
-//! Telegram's plain-text `sendMessage` channel for Laravel Rust.
+//! Telegram's `sendMessage` channel for Laravel Rust, with opt-in MarkdownV2.
 //!
 //! See the README for configuration, queued delivery, and beta API limitations.
 
@@ -12,17 +12,64 @@ use tracing::instrument::WithSubscriber;
 #[derive(Clone, Copy, Debug)]
 pub struct Telegram;
 
-/// Plain text only. The bot credential is never part of this serialized message.
+/// A plain-text or MarkdownV2 message. The credential is never serialized here.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TelegramMessage {
     text: String,
+    // Older queued messages contain only text. Keep that representation for plain text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parse_mode: Option<ParseMode>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+enum ParseMode {
+    MarkdownV2,
 }
 
 impl TelegramMessage {
     /// Construct a plain-text message (1–4096 Unicode characters).
     pub fn text(text: impl Into<String>) -> Self {
-        Self { text: text.into() }
+        Self {
+            text: text.into(),
+            parse_mode: None,
+        }
     }
+
+    /// Construct a message using Telegram's MarkdownV2 syntax, passed through unchanged.
+    ///
+    /// Escape dynamic text with [`escape_markdown_v2`] when inserting it into ordinary
+    /// text or emphasis. Code and link destinations have different escaping rules.
+    /// The local 4096-character limit applies to the source, including markup and escapes;
+    /// Telegram validates the syntax and the rendered message length.
+    pub fn markdown_v2(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            parse_mode: Some(ParseMode::MarkdownV2),
+        }
+    }
+}
+
+/// Escape literal text for ordinary MarkdownV2 text and emphasis contexts.
+///
+/// This escapes backslashes and all reserved MarkdownV2 punctuation, preserving Unicode
+/// and newlines. It is not a Markdown converter and is not idempotent. Do not apply it to
+/// an entire formatted template, code/preformatted content, or a link destination: those
+/// contexts have different escaping rules.
+///
+/// ```
+/// use telegram_notifications::{TelegramMessage, escape_markdown_v2};
+/// let name = escape_markdown_v2("Acme_Inc.");
+/// let message = TelegramMessage::markdown_v2(format!("*Paid*: {name}"));
+/// ```
+pub fn escape_markdown_v2(text: impl AsRef<str>) -> String {
+    let mut escaped = String::new();
+    for character in text.as_ref().chars() {
+        if r"\_*[]()~`>#+-=|{}.!".contains(character) {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
 }
 
 impl fmt::Debug for TelegramMessage {
@@ -63,6 +110,8 @@ impl fmt::Debug for TelegramConfig {
 struct SendMessage<'a> {
     chat_id: &'a str,
     text: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parse_mode: Option<ParseMode>,
 }
 
 // Ignore Telegram's free-form description and result: either may echo sensitive input.
@@ -120,6 +169,7 @@ impl Telegram {
                 .json(&SendMessage {
                     chat_id: &chat_id,
                     text: &message.text,
+                    parse_mode: message.parse_mode,
                 })
                 .send()
                 .await
