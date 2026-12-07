@@ -29,6 +29,16 @@ impl Paid {
     }
 }
 
+const MARKDOWN: &str = "*Invoice paid*\nAcme\\_Inc\\.";
+struct MarkdownPaid;
+#[notification]
+impl MarkdownPaid {
+    #[via(Telegram)]
+    fn telegram(&self, _: &User) -> TelegramMessage {
+        TelegramMessage::markdown_v2(MARKDOWN)
+    }
+}
+
 fn application(endpoint: String, database: Option<String>, key: Option<String>) -> Application {
     Application::configure()
         .replace_env(Env::default())
@@ -288,20 +298,40 @@ struct Payload {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queued_delivery_runs_in_a_separate_worker_process() {
-    queued_worker_case(200).await;
+    queued_worker_case(200, false, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queued_permanent_error_fails_without_retry() {
-    queued_worker_case(400).await;
+    queued_worker_case(400, false, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queued_rate_limit_releases_for_retry() {
-    queued_worker_case(429).await;
+    queued_worker_case(429, false, false).await;
 }
 
-async fn queued_worker_case(status: u16) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_markdown_survives_a_separate_worker_process() {
+    queued_worker_case(200, true, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn legacy_queued_payload_delivers_as_plain_text() {
+    queued_worker_case(200, false, true).await;
+}
+
+async fn queued_worker_case(status: u16, markdown: bool, legacy: bool) {
+    let message = if markdown {
+        TelegramMessage::markdown_v2(MARKDOWN)
+    } else {
+        TelegramMessage::text(TEXT)
+    };
+    let expected_request = if markdown {
+        json!({"chat_id": CHAT, "text": MARKDOWN, "parse_mode": "MarkdownV2"})
+    } else {
+        json!({"chat_id": CHAT, "text": TEXT})
+    };
     let body = if status == 200 {
         json!({"ok":true,"result":{"message_id":2}})
     } else {
@@ -325,10 +355,12 @@ async fn queued_worker_case(status: u16) {
         let connection = db::default_connection().unwrap();
         connection.query(CREATE_JOBS).statement().await.unwrap();
         connection.query(CREATE_FAILED).statement().await.unwrap();
-        notification::to(&User(Some(CHAT.into())))
-            .queue(Paid)
-            .await
-            .unwrap();
+        let user = User(Some(CHAT.into()));
+        if markdown {
+            notification::to(&user).queue(MarkdownPaid).await.unwrap();
+        } else {
+            notification::to(&user).queue(Paid).await.unwrap();
+        }
         let rows: Vec<Payload> = connection
             .query("SELECT payload FROM jobs")
             .select_as()
@@ -340,8 +372,21 @@ async fn queued_worker_case(status: u16) {
         // The real framework serializes the route/message tuple encrypted inside job data.
         let encrypted = payload["data"]["payload"].as_str().unwrap();
         let decoded: (String, TelegramMessage) = laravel::crypt::decrypt(encrypted).unwrap();
-        assert_eq!(decoded, (CHAT.into(), TelegramMessage::text(TEXT)));
+        assert_eq!(decoded, (CHAT.into(), message.clone()));
         assert!(!serde_json::to_string(&decoded).unwrap().contains(TOKEN));
+        if legacy {
+            // Replace the encrypted tuple with an explicit pre-Markdown schema fixture.
+            // A new worker must consume this persisted job without parse_mode present.
+            let old_message = json!([CHAT, {"text": TEXT}]);
+            let mut payload = payload;
+            payload["data"]["payload"] = json!(laravel::crypt::encrypt(&old_message).unwrap());
+            connection
+                .query("UPDATE jobs SET payload = ?")
+                .bind(payload.to_string())
+                .statement()
+                .await
+                .unwrap();
+        }
     })
     .await;
     let started = std::time::Instant::now();
@@ -366,7 +411,7 @@ async fn queued_worker_case(status: u16) {
         .await
         .expect("worker never sent HTTP")
         .unwrap();
-    assert_eq!(request_body(&request), json!({"chat_id":CHAT,"text":TEXT}));
+    assert_eq!(request_body(&request), expected_request);
     app.scope(async || {
         let connection = db::default_connection().unwrap();
         let jobs: Vec<Payload> = connection
@@ -442,4 +487,81 @@ async fn worker_child() {
     .await
     .expect("worker did not finish")
     .assert_successful();
+}
+
+#[test]
+fn markdown_serialization_preserves_plain_text_and_legacy_messages() {
+    let legacy = json!({"text": "*literal* _text_"});
+    let decoded: TelegramMessage = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(decoded, TelegramMessage::text("*literal* _text_"));
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), legacy);
+    let markdown = TelegramMessage::markdown_v2(MARKDOWN);
+    let encoded = serde_json::to_value(&markdown).unwrap();
+    assert_eq!(
+        encoded,
+        json!({"text": MARKDOWN, "parse_mode": "MarkdownV2"})
+    );
+    assert_eq!(
+        serde_json::from_value::<TelegramMessage>(encoded).unwrap(),
+        markdown
+    );
+    assert!(!format!("{markdown:?}").contains(MARKDOWN));
+    assert!(Telegram::check(&TelegramMessage::markdown_v2("")).is_err());
+    assert!(Telegram::check(&TelegramMessage::markdown_v2("x".repeat(4097))).is_err());
+}
+
+#[test]
+fn markdown_escape_handles_all_reserved_characters_and_preserves_unicode() {
+    let reserved = r"\_*[]()~`>#+-=|{}.!";
+    for character in reserved.chars() {
+        assert_eq!(
+            escape_markdown_v2(character.to_string()),
+            format!("\\{character}")
+        );
+    }
+    assert_eq!(
+        escape_markdown_v2("Acme_Inc. 🦀\nПривет!"),
+        "Acme\\_Inc\\. 🦀\nПривет\\!"
+    );
+    assert_eq!(escape_markdown_v2(""), "");
+    assert_eq!(escape_markdown_v2(r"\*"), r"\\\*");
+}
+
+#[tokio::test]
+async fn markdown_entry_point_posts_explicit_parse_mode() {
+    let (endpoint, http) = fake_http(200, json!({"ok": true, "result": {"message_id": 3}})).await;
+    application(endpoint, None, None)
+        .scope(async || {
+            notification::to(&User(Some(CHAT.into())))
+                .send(MarkdownPaid)
+                .await
+                .unwrap();
+        })
+        .await;
+    assert_eq!(
+        request_body(&http.await.unwrap()),
+        json!({"chat_id": CHAT, "text": MARKDOWN, "parse_mode": "MarkdownV2"})
+    );
+}
+
+#[tokio::test]
+async fn malformed_markdown_error_is_permanent_and_redacted() {
+    let (endpoint, http) = fake_http(
+        400,
+        json!({"ok": false, "error_code": 400,
+        "description": format!("cannot parse entities: {TOKEN} {CHAT} {MARKDOWN}")}),
+    )
+    .await;
+    let error = application(endpoint, None, None)
+        .scope(async || {
+            notification::to(&User(Some(CHAT.into())))
+                .send(MarkdownPaid)
+                .await
+                .unwrap_err()
+        })
+        .await;
+    assert!(laravel_queue::queue::delivery::refused(&error));
+    assert_redacted(&error);
+    assert!(!format!("{error:?}").contains(MARKDOWN));
+    http.await.unwrap();
 }
